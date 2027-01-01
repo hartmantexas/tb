@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from "fs";
+import { randomBytes, timingSafeEqual } from "crypto";
 import { join } from "path";
 import { homedir } from "os";
 import { createServer } from "net";
@@ -14,6 +15,30 @@ export function ensureTBDir(): string {
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   }
   return TB_DIR;
+}
+
+/**
+ * Read a shared secret from `file`, creating it on first use (32 random bytes,
+ * hex). Kept at 0600 so only the user running tb can read it.
+ */
+export function loadOrCreateSecret(file: string): string {
+  ensureTBDir();
+  if (existsSync(file)) {
+    chmodSync(file, 0o600);
+    const existing = readFileSync(file, "utf-8").trim();
+    if (existing) return existing;
+  }
+  const secret = randomBytes(32).toString("hex");
+  writeFileSync(file, secret + "\n", { mode: 0o600 });
+  chmodSync(file, 0o600);
+  return secret;
+}
+
+/** Constant-time comparison of a presented secret against the expected one. */
+export function secretsEqual(given: string, expected: string): boolean {
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export function getDaemonPid(): number | null {

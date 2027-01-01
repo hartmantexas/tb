@@ -136,6 +136,17 @@ function profileEmail() {
 
 // --- Transport ---------------------------------------------------------------
 
+/** The shared secret `tb extension install` wrote next to this extension. */
+async function bridgeToken() {
+  try {
+    const res = await fetch(chrome.runtime.getURL("bridge-token.json"));
+    const body = await res.json();
+    return typeof body.token === "string" ? body.token : null;
+  } catch {
+    return null;
+  }
+}
+
 function send(msg) {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(msg));
@@ -240,8 +251,10 @@ function connect() {
     backoffMs = 500;
     // Learn what we're still attached to before the daemon sends any command.
     await syncAttached();
-    const [email, tabs] = await Promise.all([profileEmail(), queryTabs()]);
-    send({ type: "hello", email, tabCount: tabs.length, attached: Array.from(attached) });
+    const [email, tabs, token] = await Promise.all([profileEmail(), queryTabs(), bridgeToken()]);
+    if (!token) console.warn("tb bridge: no bridge-token.json in this extension; run `tb extension install`");
+    // The daemon refuses a hello without the token written by `tb extension install`.
+    send({ type: "hello", email, token, tabCount: tabs.length, attached: Array.from(attached) });
   };
 
   socket.onmessage = (ev) => {

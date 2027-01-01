@@ -3,3 +3,4 @@ dist/
 .tb/
 *.log
 sl/
+extension/bridge-token.json

@@ -4,6 +4,7 @@ import { ensureDaemon, daemonFetch, stopDaemon } from "./daemon.js";
 import { detectEngines, getEngine } from "./engines/index.js";
 import { loadConfig, saveConfig } from "./config.js";
 import { startServer } from "./server.js";
+import { installBridgeToken } from "./bridge.js";
 import { viewPage, liveSession } from "./view.js";
 import { watch, commandCenter } from "./watch.js";
 import { timeAgo, formatBytes } from "./utils.js";
@@ -1168,6 +1169,8 @@ Examples:
         // The daemon has to be listening before Chrome tries to dial it: the
         // extension dials us, never the reverse.
         await ensureDaemon();
+        // The extension proves it is ours with this token in its hello.
+        installBridgeToken(extDir);
 
         const bridgeLabels = async (): Promise<string[]> => {
           try {

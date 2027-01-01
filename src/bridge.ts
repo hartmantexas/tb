@@ -20,10 +20,14 @@
 import { writeFileSync, existsSync, readFileSync, unlinkSync } from "fs";
 import { join } from "path";
 import type { CDPLike, Callback } from "./cdp.js";
-import { TB_DIR, ensureTBDir } from "./utils.js";
+import { TB_DIR, ensureTBDir, loadOrCreateSecret, secretsEqual } from "./utils.js";
 
 /** Where the daemon records the live bridge port for the CLI to read. */
 export const BRIDGE_FILE = join(TB_DIR, "bridge.json");
+/** Shared secret the extension must present in its hello message. Never leaves ~/.tb except as a copy in the extension folder. */
+export const BRIDGE_TOKEN_FILE = join(TB_DIR, "bridge.token");
+/** Name of the copy `tb extension install` drops next to the extension, which background.js reads. */
+export const BRIDGE_TOKEN_NAME = "bridge-token.json";
 
 /**
  * Ports the extension will try, in order. Hardcoded on both sides: the
@@ -200,7 +204,13 @@ export function listBridges(): Array<{ key: string; label: string; connectedAt: 
  */
 export function getBridge(key?: string): Bridge | null {
   if (bridges.size === 0) return null;
-  if (!key) return bridges.values().next().value ?? null;
+  if (!key) {
+    if (bridges.size > 1) {
+      const names = listBridges().map((b) => `${b.label} (--bridge ${b.key})`).join(", ");
+      throw new Error(`${bridges.size} Chrome profiles are connected, so name one with --bridge: ${names}`);
+    }
+    return bridges.values().next().value ?? null;
+  }
   const exact = bridges.get(key);
   if (exact) return exact;
   const needle = key.toLowerCase();
@@ -210,37 +220,69 @@ export function getBridge(key?: string): Bridge | null {
   return null;
 }
 
+/** The bridge secret, created on first use. Same value for the daemon and `tb extension install`. */
+export function loadOrCreateBridgeToken(): string {
+  return loadOrCreateSecret(BRIDGE_TOKEN_FILE);
+}
+
+/**
+ * Write the bridge secret into the extension folder so background.js can send
+ * it in its hello. Returns the file path written.
+ */
+export function installBridgeToken(extDir: string): string {
+  const token = loadOrCreateBridgeToken();
+  const file = join(extDir, BRIDGE_TOKEN_NAME);
+  writeFileSync(file, JSON.stringify({ token }) + "\n", { mode: 0o600 });
+  return file;
+}
+
+type BridgeSocketData = { key: string; authed: boolean };
+
 /** Start the WebSocket server the extension dials into. Idempotent. */
 export function startBridgeServer(): number | null {
   if (bridgeServer) return bridgeServer.port;
 
+  const token = loadOrCreateBridgeToken();
+
   for (const port of BRIDGE_PORTS) {
     try {
-      const server = Bun.serve<{ key: string }, {}>({
+      const server = Bun.serve<BridgeSocketData, {}>({
         port,
         hostname: "127.0.0.1", // never expose the user's browser off-box
         fetch(req, server) {
+          const isUpgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket";
+          // Only this extension may dial in. A web page's WebSocket carries its
+          // https:// origin, and a non-browser client sends none: both are refused.
+          const origin = req.headers.get("origin") ?? "";
+          if (isUpgrade && !origin.startsWith("chrome-extension://")) {
+            return new Response("tb bridge: only the tb extension may connect", { status: 403 });
+          }
           const key = `b${Date.now().toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`;
-          if (server.upgrade(req, { data: { key } })) return undefined as unknown as Response;
+          if (isUpgrade && server.upgrade(req, { data: { key, authed: false } })) return undefined as unknown as Response;
           return new Response("tb bridge", { status: 200 });
         },
         websocket: {
-          open(ws) {
-            bridges.set(ws.data.key, new Bridge(ws));
+          open() {
+            // Not registered yet: the socket must say hello with the token first.
           },
           message(ws, raw) {
-            const bridge = bridges.get(ws.data.key);
-            if (!bridge) return;
             let msg: Record<string, unknown>;
             try {
               msg = JSON.parse(typeof raw === "string" ? raw : new TextDecoder().decode(raw));
             } catch {
               return;
             }
-            if (msg.type === "hello") {
+            if (!ws.data.authed) {
+              if (msg.type !== "hello") return ws.close(1008, "hello with token required");
+              if (!secretsEqual(String(msg.token ?? ""), token)) return ws.close(4401, "bad bridge token");
+              ws.data.authed = true;
+              const bridge = new Bridge(ws);
               bridge.label = (msg.email as string) || (msg.profile as string) || "chrome";
+              bridges.set(ws.data.key, bridge);
               return;
             }
+            const bridge = bridges.get(ws.data.key);
+            if (!bridge || msg.type === "hello") return;
             bridge.handle(msg);
           },
           close(ws) {
