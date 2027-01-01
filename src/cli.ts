@@ -614,7 +614,7 @@ Sessions, groups, daemon:
   groups                  Quick overview
   status                  Daemon status — engines, sessions, uptime
   stop                    Stop the daemon and all engines (never your own Chrome)
-  serve [port]            Start the HTTP API server
+  serve [port] [--host <addr>]  Start the HTTP API server (127.0.0.1 only unless --host)
 
 Setup & diagnostics:
   doctor                  What's installed, screenshot quality, and the exact
@@ -3178,7 +3178,7 @@ end tell`;
       case "serve": {
         const port = positional[0] ? parseInt(positional[0]) : 7171;
         await ensureDaemon();
-        await startServer(port);
+        await startServer(port, { host: flags.host || undefined });
         break;
       }
 

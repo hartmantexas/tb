@@ -1,4 +1,33 @@
+import { randomBytes, timingSafeEqual } from "crypto";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "fs";
+import { join } from "path";
 import { ensureDaemon, daemonFetch } from "./daemon.js";
+import { TB_DIR, ensureTBDir } from "./utils.js";
+
+/** Bearer token every request to `tb serve` must present. Created once, 0600. */
+export const SERVE_TOKEN_FILE = join(TB_DIR, "serve.token");
+
+/** Read ~/.tb/serve.token, creating it on first use. Always kept at 0600. */
+export function loadOrCreateServeToken(): string {
+  ensureTBDir();
+  if (existsSync(SERVE_TOKEN_FILE)) {
+    chmodSync(SERVE_TOKEN_FILE, 0o600);
+    const existing = readFileSync(SERVE_TOKEN_FILE, "utf-8").trim();
+    if (existing) return existing;
+  }
+  const token = randomBytes(32).toString("hex");
+  writeFileSync(SERVE_TOKEN_FILE, token + "\n", { mode: 0o600 });
+  chmodSync(SERVE_TOKEN_FILE, 0o600);
+  return token;
+}
+
+/** Constant-time check of an `Authorization: Bearer <token>` header. */
+function hasValidToken(header: string | null, expected: string): boolean {
+  if (!header || !header.startsWith("Bearer ")) return false;
+  const given = Buffer.from(header.slice("Bearer ".length).trim());
+  const want = Buffer.from(expected);
+  return given.length === want.length && timingSafeEqual(given, want);
+}
 
 let activeSessionId: string | null = null;
 
@@ -33,31 +62,35 @@ async function sessionCmd(
   return result.result;
 }
 
-export async function startServer(port = 7171): Promise<void> {
+export interface ServeOptions {
+  /** Interface to bind. Defaults to 127.0.0.1 so only this machine can reach it. */
+  host?: string;
+}
+
+export async function startServer(port = 7171, opts: ServeOptions = {}): Promise<void> {
   await ensureDaemon();
+
+  const host = opts.host ?? "127.0.0.1";
+  const token = loadOrCreateServeToken();
 
   const server = Bun.serve({
     port,
+    hostname: host,
     async fetch(req) {
       const url = new URL(req.url);
       const path = url.pathname;
       const method = req.method;
 
-      // CORS
-      if (method === "OPTIONS") {
-        return new Response(null, {
-          headers: {
-            "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-            "Access-Control-Allow-Headers": "Content-Type",
-          },
-        });
-      }
+      // No CORS header: same-machine agents are not browsers, and a browser
+      // page must not be able to drive the browser through this server.
+      const jsonHeaders = { "Content-Type": "application/json" };
 
-      const corsHeaders = {
-        "Access-Control-Allow-Origin": "*",
-        "Content-Type": "application/json",
-      };
+      if (!hasValidToken(req.headers.get("authorization"), token)) {
+        return Response.json(
+          { error: "Unauthorized: send 'Authorization: Bearer <token>' (token in ~/.tb/serve.token)" },
+          { status: 401, headers: { ...jsonHeaders, "WWW-Authenticate": "Bearer" } },
+        );
+      }
 
       try {
         let result: unknown;
@@ -112,22 +145,26 @@ export async function startServer(port = 7171): Promise<void> {
         } else {
           return Response.json(
             { error: "Not found" },
-            { status: 404, headers: corsHeaders },
+            { status: 404, headers: jsonHeaders },
           );
         }
 
-        return Response.json(result, { headers: corsHeaders });
+        return Response.json(result, { headers: jsonHeaders });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         return Response.json(
           { error: message },
-          { status: 500, headers: corsHeaders },
+          { status: 500, headers: jsonHeaders },
         );
       }
     },
   });
 
-  console.log(`tb HTTP API running on http://localhost:${port}`);
+  console.log(`tb HTTP API running on http://${host === "127.0.0.1" ? "localhost" : host}:${port}`);
+  console.log(`Auth: every request needs 'Authorization: Bearer <token>'. Token file: ${SERVE_TOKEN_FILE}`);
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+    console.log(`WARNING: bound to ${host}; anything that can reach this address can drive your browser with the token.`);
+  }
   console.log(`\nEndpoints:`);
   console.log(`  POST /navigate     { url }              → Navigate`);
   console.log(`  POST /screenshot   { path?, fullPage? } → Screenshot`);
