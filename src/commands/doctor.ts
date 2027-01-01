@@ -91,6 +91,31 @@ export async function doctor(): Promise<void> {
   const chrome = findChromium();
   console.log(`  ${chrome ? ok : no} Chromium      ${chrome ? dim(chrome) : yellow("not found — run: tb install chromium (optional)")}`);
 
+  // brx (the Ri browser): the Ri compiler runs `ri serve` over the brx store
+  const { brxRiPath, brxStorePath, brxStop, BrxSession } = await import("../brx.js");
+  const riBin = brxRiPath();
+  const riVersion = ver(`"${riBin}" --version`);
+  const brxStore = brxStorePath();
+  if (!riVersion || !brxStore) {
+    console.log(`  ${no} brx           ${yellow(`not configured — set TB_RI (the Ri compiler, now "${riBin}") and TB_BRX_STORE (proj/browser/store)`)}`);
+  } else {
+    let opened = "";
+    try {
+      const b = new BrxSession(`doctor-${Date.now()}`);
+      const r = await Promise.race([
+        b.goto("https://example.com/"),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timed out after 60 s")), 60000)),
+      ]);
+      opened = `example.com ${r.status}`;
+    } catch (err) {
+      opened = `example.com failed: ${err instanceof Error ? err.message : err}`;
+    } finally {
+      brxStop();
+    }
+    const good = opened.startsWith("example.com 200");
+    console.log(`  ${good ? ok : no} brx           ${dim(`${riVersion} · store ${brxStore}`)} ${good ? dim("· " + opened) : red("· " + opened)}`);
+  }
+
   // Rust (needed to build Blitz)
   const cargo = which("cargo");
   console.log(`  ${cargo ? ok : yellow("•")} Rust/cargo    ${cargo ? dim(ver("cargo --version")) : dim("not found — needed only to build the Blitz engine")}`);
