@@ -1,4 +1,4 @@
-import { existsSync } from "fs";
+import { accessSync, constants, existsSync, statSync } from "fs";
 import { join } from "path";
 
 /**
@@ -16,13 +16,28 @@ export function renderEngineDir(): string {
   return join(new URL(".", import.meta.url).pathname, "..", "render-engine");
 }
 
+/** True when `path` is a regular file the current user can execute. */
+function isExecutableFile(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Resolve the Blitz binary to use, in priority order:
+ * Resolve the render binary to use, in priority order:
+ *   0. $TB_RENDER, if it points to an executable (any tb-render protocol speaker,
+ *      e.g. Ri's brx, replaces Blitz this way)
  *   1. a freshly built binary (render-engine/target/release/tb-render)
  *   2. a committed prebuilt for this platform (render-engine/prebuilt/tb-render-<suffix>)
- * Returns null if neither exists (caller falls back to the approximation path).
+ * Returns null if none exists (caller falls back to the approximation path).
  */
 export function resolveBlitzPath(): string | null {
+  const override = process.env.TB_RENDER;
+  if (override && isExecutableFile(override)) return override;
   const dir = renderEngineDir();
   const built = join(dir, "target", "release", "tb-render");
   if (existsSync(built)) return built;
