@@ -426,6 +426,16 @@ async function getSession(needsScreenshot = false): Promise<string> {
   return currentSessionId;
 }
 
+/** True when the current session runs on the brx (Ri browser) engine. */
+async function isBrxSession(): Promise<boolean> {
+  const id = await getSession();
+  const st = (await daemonFetch("/status")) as {
+    sessions: Array<{ id: string; name?: string; engine?: string }>;
+  };
+  const s = st.sessions.find((x) => x.id === id || x.name === id);
+  return s?.engine === "brx";
+}
+
 async function sessionCmd(
   method: string,
   params: Record<string, unknown> = {},
@@ -1532,8 +1542,11 @@ end tell`;
         } else if (target === "tb" || target === "own" || target === "chromium") {
           saveConfig({ defaultEngine: "chromium" });
           output(jsonMode ? { defaultEngine: "chromium" } : "Routing tb through its own browser.");
+        } else if (target === "brx") {
+          saveConfig({ defaultEngine: "brx" });
+          output(jsonMode ? { defaultEngine: "brx" } : "Routing tb through the Ri browser (brx).");
         } else {
-          die("Usage: tb use chrome   (drive your own Chrome)\n       tb use tb       (back to tb's own browser)");
+          die("Usage: tb use chrome   (drive your own Chrome)\n       tb use tb       (back to tb's own browser)\n       tb use brx      (the Ri browser)");
         }
         break;
       }
@@ -1571,7 +1584,10 @@ end tell`;
       case "elements":
       case "els": {
         await ensureDaemon();
-        const els = await sessionCmd("evaluate", { expression: EXTRACT_ELEMENTS_JS });
+        const onBrx = await isBrxSession();
+        const els = onBrx
+          ? await sessionCmd("elements")
+          : await sessionCmd("evaluate", { expression: EXTRACT_ELEMENTS_JS });
         const elements = (els as Array<{ index: number; type: string; text: string; selector: string; value?: string }>) || [];
         if (jsonMode) {
           output(elements);
@@ -1592,6 +1608,14 @@ end tell`;
         const nums = positional.map(Number).filter(n => n > 0);
         if (nums.length === 0) die("Usage: tb tap <n> [n2 n3 ...] (from tb elements)");
         await ensureDaemon();
+        if (await isBrxSession()) {
+          for (const num of nums) {
+            await sessionCmd("tap", { index: num });
+            if (!jsonMode) console.log(`Tapped ${num}`);
+          }
+          if (jsonMode) output({ ok: true, tapped: nums });
+          break;
+        }
         for (const num of nums) {
           const tapResult = await sessionCmd("evaluate", {
             expression: `(() => {
@@ -2460,6 +2484,10 @@ end tell`;
         try {
           schemaObj = existsSync(schema) ? JSON.parse((await import("fs")).readFileSync(schema, "utf-8")) : JSON.parse(schema);
         } catch { die("Invalid schema JSON"); break; }
+        if (await isBrxSession()) {
+          output(await sessionCmd("extract", { schema: schemaObj }));
+          break;
+        }
         const extractExpr = `(() => {
           const schema = ${JSON.stringify(schemaObj)};
           const result = {};

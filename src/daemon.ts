@@ -5,6 +5,7 @@ import { dirname, join } from "path";
 import { CDPClient } from "./cdp.js";
 import { Session } from "./session.js";
 import { resolveEngine, type EngineProcess, type EngineType } from "./engines/index.js";
+import { BrxSession, brxStop, brxUnsupported, BRX_ENGINE } from "./brx.js";
 import {
   DAEMON_SOCK,
   ensureTBDir,
@@ -30,6 +31,8 @@ interface ManagedSession {
   name?: string;
   group?: string;
   session: Session;
+  /** Set for brx sessions: the Ri browser session. `session` and `cdp` are stubs for these. */
+  brx?: BrxSession;
   /** Absent for bridge sessions — there is no process tb owns. */
   engineProcess?: EngineProcess;
   cdp: CDPLike;
@@ -85,6 +88,7 @@ export async function startDaemon(): Promise<void> {
       ep.kill();
     }
     stopBridgeServer();
+    brxStop();
     removeDaemonPid();
     try {
       unlinkSync(DAEMON_SOCK);
@@ -116,7 +120,7 @@ export async function startDaemon(): Promise<void> {
             id,
             ...(s.name ? { name: s.name } : {}),
             ...(s.group ? { group: s.group } : {}),
-            engine: s.engineProcess?.type ?? "extension",
+            engine: s.brx ? BRX_ENGINE : (s.engineProcess?.type ?? "extension"),
             ...(s.tabId !== undefined ? { tabId: s.tabId, ownedTab: !!s.createdByTb } : {}),
             createdAt: s.createdAt.toISOString(),
             lastUsedAt: s.lastUsedAt.toISOString(),
@@ -180,6 +184,39 @@ export async function startDaemon(): Promise<void> {
         // defaultEngine) routes every later command through the bridge.
         const cfgDefault = loadConfig().defaultEngine;
         const resolvedType = engineType === "auto" ? cfgDefault : engineType;
+
+        // --- brx: the Ri browser, driven over `ri serve` (no CDP) ---
+        if (resolvedType === "brx") {
+          const riSession = randomId();
+          const brx = new BrxSession(riSession);
+          try {
+            if (body.url) await brx.goto(body.url);
+          } catch (err) {
+            return Response.json(
+              { error: `brx: ${err instanceof Error ? err.message : err}` },
+              { status: 400 },
+            );
+          }
+          const brxId = randomId();
+          sessions.set(brxId, {
+            id: brxId,
+            name: body.name,
+            group: body.group,
+            session: undefined as unknown as Session,
+            brx,
+            cdp: { close: async () => {} } as unknown as CDPLike,
+            createdAt: new Date(),
+            lastUsedAt: new Date(),
+          });
+          return Response.json({
+            sessionId: brxId,
+            name: body.name,
+            engine: BRX_ENGINE,
+            sessions: sessions.size,
+            limit: maxSessions,
+          });
+        }
+
         const wantsBridge = resolvedType === "extension" || body.tabId !== undefined;
         if (wantsBridge) {
           const bridge = getBridge(body.bridge);
@@ -356,6 +393,58 @@ export async function startDaemon(): Promise<void> {
         }
 
         managed.lastUsedAt = new Date();
+
+        // brx sessions speak the brx API only; anything else says so by engine name.
+        if (managed.brx) {
+          const b = managed.brx;
+          const p = body.params ?? {};
+          try {
+            let result: unknown;
+            switch (body.method) {
+              case "goto":
+                result = await b.goto(String(p.url));
+                break;
+              case "elements":
+                result = await b.elements();
+                break;
+              case "tap":
+                result = await b.tap(Number(p.index));
+                break;
+              case "type": {
+                // tb type <n> TEXT: the selector is the brx element number
+                if (!/^\d+$/.test(String(p.selector))) {
+                  return Response.json(
+                    { error: `brx type takes an element number, got '${p.selector}'` },
+                    { status: 400 },
+                  );
+                }
+                result = await b.type(Number(p.selector), String(p.text));
+                break;
+              }
+              case "screenshot":
+                result = await b.screenshot(String(p.path));
+                break;
+              case "title":
+                result = await b.title();
+                break;
+              case "extract":
+                result = await b.extract(p.schema as Record<string, string>);
+                break;
+              default:
+                return Response.json(
+                  { error: brxUnsupported(body.method) },
+                  { status: 400 },
+                );
+            }
+            return Response.json({ result });
+          } catch (err) {
+            return Response.json(
+              { error: err instanceof Error ? err.message : String(err) },
+              { status: 400 },
+            );
+          }
+        }
+
         const session = managed.session;
         const method_name = body.method as keyof Session;
 

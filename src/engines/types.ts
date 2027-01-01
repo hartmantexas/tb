@@ -5,7 +5,7 @@ import type { ChildProcess } from "child_process";
  * Chrome the user is already running. It has no process, so the daemon handles
  * it before it ever reaches `resolveEngine`.
  */
-export type EngineType = "lightpanda" | "chromium" | "extension" | "auto";
+export type EngineType = "lightpanda" | "chromium" | "extension" | "brx" | "auto";
 
 export interface EngineInfo {
   type: "lightpanda" | "chromium";
