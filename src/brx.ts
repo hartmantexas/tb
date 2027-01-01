@@ -8,8 +8,9 @@
  *   store:    $TB_BRX_STORE (the directory of proj/browser/store)
  */
 import { spawn, type ChildProcess } from "child_process";
-import { existsSync, statSync } from "fs";
+import { existsSync, statSync, writeFileSync } from "fs";
 import { resolve } from "path";
+import { spawnSync } from "child_process";
 
 export const BRX_ENGINE = "brx";
 
@@ -23,6 +24,11 @@ export function brxRiPath(): string {
 export function brxStorePath(): string | null {
   const s = process.env.TB_BRX_STORE;
   return s && existsSync(s) ? s : null;
+}
+
+/** The repo root that holds proj/browser (the store is <root>/proj/browser/store). */
+export function brxRepoRoot(): string {
+  return resolve(brxStorePath() ?? "", "..", "..", "..");
 }
 
 export function brxUnsupported(method: string): string {
@@ -116,7 +122,7 @@ export class BrxSession {
   constructor(readonly riSession: string) {}
 
   async goto(url: string): Promise<{ url: string; status: number }> {
-    const r = await brxCall("br_navigate", this.riSession, [null, null, url]);
+    const r = await brxCall("br_navigate", this.riSession, [null, null, url, ""]);
     if (r.value < 0) throw new Error(`brx navigate refused: ${r.text.trim()}`);
     this.url = url;
     return { url, status: r.value };
@@ -151,11 +157,33 @@ export class BrxSession {
     return { ok: true, text: r.text.trim() };
   }
 
-  async screenshot(path: string, width = 320, height = 240): Promise<{ path: string; size: number }> {
-    const r = await brxCall("br_shot", this.riSession, [null, width, height, path, 0]);
+  /**
+   * Screenshot the held page as a PNG at path. With TB_BRX_EXE set, the native brx exe renders the page's HTML
+   * (about 3 s and 73 MB at 1280x800); otherwise ri serve renders it in the interpreter (about 24 bytes per array
+   * element, so large pages run out of memory).
+   */
+  async screenshot(path: string, width?: number, height?: number): Promise<{ path: string; size: number; renderer: string }> {
+    const exe = process.env.TB_BRX_EXE;
+    if (exe) {
+      const w = width ?? 1280;
+      const h = height ?? 800;
+      const html = await brxCall("br_html", this.riSession, [null, null]);
+      if (html.value < 0) throw new Error(`brx screenshot: no page (${html.text.trim()})`);
+      const r = spawnSync(exe, ["shot", String(w), String(h)], {
+        input: html.text,
+        cwd: brxRepoRoot(),
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      if (r.status !== 0) throw new Error(`brx shot exe exited ${r.status}: ${String(r.stderr).trim().slice(0, 300)}`);
+      writeFileSync(path, r.stdout);
+      return { path, size: r.stdout.length, renderer: "native" };
+    }
+    const w = width ?? 320;
+    const h = height ?? 240;
+    const r = await brxCall("br_shot", this.riSession, [null, w, h, path, 0, 0]);
     // A negative value is a refusal; its cause is on the ri serve stderr, not in the reply text.
     if (r.value !== 0) throw new Error(`brx screenshot refused (value ${r.value}); cause is on the ri serve stderr`);
-    return { path, size: statSync(path).size };
+    return { path, size: statSync(path).size, renderer: "interpreter" };
   }
 
   /** Text of the first <title> element of the held page ('' when there is none). */
