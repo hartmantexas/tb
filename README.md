@@ -443,10 +443,12 @@ bin/tb → src/cli.ts → daemon ─┬─ CDP socket ────────�
 |--------|-----|------------|-----|---------------|-------------|
 | **Lightpanda + Blitz** | 64MB | Pixel-perfect (Stylo/Vello) | V8 | Full (Stylo) | 63MB + 18MB |
 | **Chromium** | 829MB | Native (pixel-perfect) | V8 | Full | 100-684MB |
+| **brx** (experimental) | ~28MB per page | Own renderer | QuickJS (opt-in) | Own cascade and layout | One binary |
 
 **When to use which:**
 - **Lightpanda** (default): Scraping, text extraction, form filling, JS evaluation, testing APIs, most agent tasks
 - **Chromium**: Visual regression testing, pixel-perfect screenshots, pages that need full CSS rendering
+- **brx** (`-e brx`, experimental): a small browser written in the Ri language. It needs a Ri toolchain and the brx store, which are not public yet. Set `TB_RI` (the Ri compiler), `TB_BRX_STORE` (the store directory) and, for fast screenshots, `TB_BRX_EXE` (a native brx build). `tb doctor` shows whether it is usable. Without them, tb works exactly as before.
 - **Extension bridge** (`-e ext`): Anything that needs you logged in, or a tab you already
   have open. Not a browser tb launches — it drives the Chrome you're running, with your
   cookies, sessions, and extensions. See
